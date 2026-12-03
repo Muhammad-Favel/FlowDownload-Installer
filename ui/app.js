@@ -15,7 +15,10 @@ function selectProfile(profile) {
   selectedProfile = profile;
   const count = PROFILE_IDS[profile] || 3;
   document.querySelectorAll(".profile-row").forEach((btn) => {
-    btn.classList.toggle("is-selected", btn.dataset.profile === profile);
+    const selected = btn.dataset.profile === profile;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+    btn.setAttribute("tabindex", selected ? "0" : "-1");
   });
   document.getElementById("budgetCount").textContent = `${count} / 3 IDs`;
   [1, 2, 3].forEach((idx) => {
@@ -24,9 +27,31 @@ function selectProfile(profile) {
   document.getElementById("tradeoffBox").textContent = TRADEOFFS[profile];
 }
 
-document.querySelectorAll(".profile-row").forEach((btn) => {
+const profileRows = Array.from(document.querySelectorAll(".profile-row"));
+profileRows.forEach((btn) => {
   btn.addEventListener("click", () => selectProfile(btn.dataset.profile));
 });
+const profileGrid = document.getElementById("profileGrid");
+if (profileGrid && profileRows.length) {
+  profileGrid.addEventListener("keydown", (event) => {
+    const idx = profileRows.indexOf(document.activeElement);
+    if (idx === -1) return;
+    let nextIdx = null;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIdx = (idx + 1) % profileRows.length;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + profileRows.length) % profileRows.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = profileRows.length - 1;
+    }
+    if (nextIdx === null) return;
+    event.preventDefault();
+    profileRows[nextIdx].focus();
+    selectProfile(profileRows[nextIdx].dataset.profile);
+  });
+}
 selectProfile("full");
 
 async function refreshRelease() {
@@ -77,6 +102,19 @@ function appendLog(line) {
   body.scrollTop = body.scrollHeight;
 }
 
+const logsToggle = document.getElementById("logsToggle");
+const logsBodyEl = document.getElementById("logsBody");
+function setLogsOpen(open) {
+  if (!logsToggle || !logsBodyEl) return;
+  logsBodyEl.hidden = !open;
+  logsToggle.setAttribute("aria-expanded", String(open));
+}
+if (logsToggle) {
+  logsToggle.addEventListener("click", () => {
+    setLogsOpen(logsBodyEl?.hidden ?? true);
+  });
+}
+
 document.getElementById("copyLogsBtn").addEventListener("click", async (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -89,6 +127,31 @@ document.getElementById("copyLogsBtn").addEventListener("click", async (e) => {
   } catch {}
 });
 
+function renderAppIdLimitError(errorBox, rawMessage) {
+  errorBox.textContent = "";
+  const heading = document.createElement("strong");
+  heading.textContent = "3-App-ID Limit Reached: ";
+  const detail = document.createTextNode(`${rawMessage.replace("APP_ID_LIMIT:", "")} `);
+  const br = document.createElement("br");
+  const hintPrefix = document.createTextNode("Switch to ");
+  const shareStrong = document.createElement("strong");
+  shareStrong.textContent = "Share Only (2 IDs)";
+  const orText = document.createTextNode(" or ");
+  const coreStrong = document.createElement("strong");
+  coreStrong.textContent = "Core (1 ID)";
+  const hintSuffix = document.createTextNode(" above and retry.");
+  errorBox.append(heading, detail, br, hintPrefix, shareStrong, orText, coreStrong, hintSuffix);
+}
+
+function setProgress(label, pct) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  document.getElementById("progressLabel").textContent = label;
+  document.getElementById("progressPct").textContent = `${clamped}%`;
+  document.getElementById("progressFill").style.width = `${clamped}%`;
+  const track = document.getElementById("progressTrack");
+  if (track) track.setAttribute("aria-valuenow", String(clamped));
+}
+
 document.getElementById("installForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!invoke) return;
@@ -97,22 +160,16 @@ document.getElementById("installForm").addEventListener("submit", async (e) => {
   const password = document.getElementById("passwordInput").value;
   const installBtn = document.getElementById("installBtn");
   const progressWrap = document.getElementById("progressWrap");
-  const progressLabel = document.getElementById("progressLabel");
-  const progressPct = document.getElementById("progressPct");
-  const progressFill = document.getElementById("progressFill");
   const errorBox = document.getElementById("errorBox");
   const successBox = document.getElementById("successBox");
-  const logsDrawer = document.getElementById("logsDrawer");
   const logsBody = document.getElementById("logsBody");
 
   errorBox.hidden = true;
   successBox.hidden = true;
   progressWrap.hidden = false;
   if (logsBody) logsBody.textContent = "";
-  if (logsDrawer) logsDrawer.open = true;
-  progressLabel.textContent = "Starting...";
-  progressPct.textContent = "0%";
-  progressFill.style.width = "0%";
+  setLogsOpen(true);
+  setProgress("Starting...", 0);
   installBtn.disabled = true;
 
   try {
@@ -121,16 +178,14 @@ document.getElementById("installForm").addEventListener("submit", async (e) => {
       password,
       profile: selectedProfile
     });
-    progressLabel.textContent = "Complete";
-    progressPct.textContent = "100%";
-    progressFill.style.width = "100%";
+    setProgress("Complete", 100);
     successBox.hidden = false;
     refreshInstallState();
   } catch (err) {
     const msg = String(err);
     appendLog(`ERROR: ${msg}`);
     if (msg.startsWith("APP_ID_LIMIT:")) {
-      errorBox.innerHTML = `<strong>3-App-ID Limit Reached:</strong> ${msg.replace("APP_ID_LIMIT:", "")} <br>Switch to <strong>Share Only (2 IDs)</strong> or <strong>Core (1 ID)</strong> above and retry.`;
+      renderAppIdLimitError(errorBox, msg);
     } else {
       errorBox.textContent = msg;
     }
@@ -140,12 +195,11 @@ document.getElementById("installForm").addEventListener("submit", async (e) => {
   }
 });
 
+let lastFocusedBeforeTwoFa = null;
+
 if (listen) {
   listen("sideload-progress", (event) => {
-    const pct = Math.max(0, Math.min(100, Math.round(event.payload.percent || 0)));
-    document.getElementById("progressLabel").textContent = event.payload.stage || "Installing...";
-    document.getElementById("progressPct").textContent = `${pct}%`;
-    document.getElementById("progressFill").style.width = `${pct}%`;
+    setProgress(event.payload.stage || "Installing...", event.payload.percent || 0);
   });
 
   listen("sideload-log", (event) => {
@@ -154,6 +208,7 @@ if (listen) {
 
   listen("two-factor-required", () => {
     appendLog("Waiting for 6-digit 2FA code...");
+    lastFocusedBeforeTwoFa = document.activeElement;
     const modal = document.getElementById("twoFaModal");
     const input = document.getElementById("twoFaInput");
     input.value = "";
@@ -162,15 +217,40 @@ if (listen) {
   });
 }
 
-document.getElementById("twoFaSubmit").addEventListener("click", async () => {
-  const code = document.getElementById("twoFaInput").value.trim();
-  document.getElementById("twoFaModal").hidden = true;
+async function closeTwoFaModal(code) {
+  const modal = document.getElementById("twoFaModal");
+  if (modal.hidden) return;
+  modal.hidden = true;
+  if (lastFocusedBeforeTwoFa && typeof lastFocusedBeforeTwoFa.focus === "function") {
+    lastFocusedBeforeTwoFa.focus();
+  }
+  lastFocusedBeforeTwoFa = null;
   if (invoke) await invoke("submit_two_factor_code", { code });
+}
+
+document.getElementById("twoFaSubmit").addEventListener("click", () => {
+  const code = document.getElementById("twoFaInput").value.trim();
+  closeTwoFaModal(code);
 });
 
-document.getElementById("twoFaCancel").addEventListener("click", async () => {
-  document.getElementById("twoFaModal").hidden = true;
-  if (invoke) await invoke("submit_two_factor_code", { code: "" });
+document.getElementById("twoFaCancel").addEventListener("click", () => {
+  closeTwoFaModal("");
+});
+
+document.getElementById("twoFaInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const code = event.currentTarget.value.trim();
+    closeTwoFaModal(code);
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  const modal = document.getElementById("twoFaModal");
+  if (event.key === "Escape" && modal && !modal.hidden) {
+    event.preventDefault();
+    closeTwoFaModal("");
+  }
 });
 
 async function refreshInstallState() {

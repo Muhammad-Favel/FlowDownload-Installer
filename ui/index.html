@@ -63,22 +63,22 @@
           <span class="budget-slot is-filled" id="slot3"></span>
         </div>
 
-        <div class="profile-list" id="profileGrid">
-          <button type="button" class="profile-row is-selected" data-profile="full">
+        <div class="profile-list" id="profileGrid" role="radiogroup" aria-label="App ID budget profile">
+          <button type="button" class="profile-row is-selected" data-profile="full" role="radio" aria-checked="true" tabindex="0">
             <div class="profile-row-main">
               <span class="profile-name">Full</span>
               <span class="profile-desc">App, Share Sheet, Safari extension</span>
             </div>
             <span class="mono profile-cost">3 IDs</span>
           </button>
-          <button type="button" class="profile-row" data-profile="share-only">
+          <button type="button" class="profile-row" data-profile="share-only" role="radio" aria-checked="false" tabindex="-1">
             <div class="profile-row-main">
               <span class="profile-name">Share Only</span>
               <span class="profile-desc">App and Share Sheet, no Safari popup</span>
             </div>
             <span class="mono profile-cost">2 IDs</span>
           </button>
-          <button type="button" class="profile-row" data-profile="core">
+          <button type="button" class="profile-row" data-profile="core" role="radio" aria-checked="false" tabindex="-1">
             <div class="profile-row-main">
               <span class="profile-name">Core</span>
               <span class="profile-desc">Boost, libtorrent, browser, USB export</span>
@@ -113,25 +113,27 @@
             <span id="progressLabel">Preparing</span>
             <span class="mono" id="progressPct">0%</span>
           </div>
-          <div class="progress-track">
+          <div class="progress-track" id="progressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progressLabel">
             <div class="progress-fill" id="progressFill" style="width: 0%"></div>
           </div>
         </div>
 
-        <div class="notice error" id="errorBox" hidden></div>
-        <div class="notice success" id="successBox" hidden>
+        <div class="notice error" id="errorBox" role="alert" hidden></div>
+        <div class="notice success" id="successBox" role="status" hidden>
           <strong>Installed on your iPhone</strong>
           <p>Enable Developer Mode in Settings → Privacy &amp; Security and trust your Apple ID in Settings → General → VPN &amp; Device Management.</p>
-          <p><a href="https://github.com/Muhammad-Favel/FlowDownload-Releases" target="_blank" rel="noopener" style="color: var(--accent);">Star FlowDownload on GitHub</a></p>
+          <p><a href="https://github.com/Muhammad-Favel/FlowDownload-Releases" target="_blank" rel="noopener" class="notice-link">Star FlowDownload on GitHub</a></p>
         </div>
 
-        <details class="logs-drawer" id="logsDrawer">
-          <summary>
-            <span>Install log</span>
+        <div class="logs-drawer">
+          <div class="logs-bar">
+            <button type="button" class="logs-toggle" id="logsToggle" aria-expanded="false" aria-controls="logsBody">
+              <span>Install log</span>
+            </button>
             <button type="button" class="btn-ghost" id="copyLogsBtn">Copy</button>
-          </summary>
-          <pre class="logs-body mono" id="logsBody">Ready.</pre>
-        </details>
+          </div>
+          <pre class="logs-body mono" id="logsBody" hidden>Ready.</pre>
+        </div>
 
         <div class="pane-foot">
           <span>Free Apple IDs sign for 7 days and allow 3 active App IDs per device.</span>
@@ -140,11 +142,11 @@
     </main>
   </div>
 
-  <div class="modal-backdrop" id="twoFaModal" hidden>
+  <div class="modal-backdrop" id="twoFaModal" role="dialog" aria-modal="true" aria-labelledby="twoFaTitle" aria-describedby="twoFaDesc" hidden>
     <div class="modal">
-      <h3>Two-factor authentication</h3>
-      <p>Enter the 6-digit code shown on your Apple device</p>
-      <input type="text" id="twoFaInput" inputmode="numeric" maxlength="6" placeholder="123456" class="mono code-input">
+      <h3 id="twoFaTitle">Two-factor authentication</h3>
+      <p id="twoFaDesc">Enter the 6-digit code shown on your Apple device</p>
+      <input type="text" id="twoFaInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="6-digit verification code" class="mono code-input">
       <div class="modal-actions">
         <button type="button" class="btn-ghost" id="twoFaCancel">Cancel</button>
         <button type="button" class="btn-primary" id="twoFaSubmit">Verify</button>
