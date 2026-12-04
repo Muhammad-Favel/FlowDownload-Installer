@@ -13,7 +13,8 @@
         "title": "FlowDownload Installer",
         "width": 740,
         "height": 760,
-        "resizable": true
+        "resizable": false,
+        "maximizable": false
       }
     ],
     "security": {
