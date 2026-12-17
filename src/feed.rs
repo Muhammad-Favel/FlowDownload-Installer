@@ -50,12 +50,18 @@ struct GitHubAsset {
     name: String,
     size: u64,
     browser_download_url: String,
+    /// Computed by GitHub from the uploaded bytes, e.g. "sha256:<hex>".
+    digest: Option<String>,
 }
 
 fn parse_sha256_text(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|tok| tok.len() == 64 && tok.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|s| s.to_ascii_lowercase())
+}
+
+fn parse_github_digest(digest: &str) -> Option<String> {
+    digest.strip_prefix("sha256:").and_then(parse_sha256_text)
 }
 
 fn parse_semver_key(version: &str) -> Vec<u64> {
@@ -106,36 +112,36 @@ async fn fetch_from_github_latest(
         .await
         .context("Failed to parse GitHub latest release JSON")?;
 
-    let ipa_name = release
+    let ipa = release
         .assets
         .iter()
         .find(|a| a.name.to_ascii_lowercase().ends_with(".ipa"))
-        .map(|a| a.name.clone())
         .context("GitHub release contains no .ipa asset")?;
 
-    let sha_asset_url = release
-        .assets
-        .iter()
-        .find(|a| a.name == format!("{ipa_name}.sha256"))
-        .or_else(|| {
-            release
+    // Prefer GitHub's own digest: a separately uploaded .sha256 file goes stale
+    // when the IPA is replaced without it.
+    let sha256 = match ipa.digest.as_deref().and_then(parse_github_digest) {
+        Some(sha) => sha,
+        None => {
+            // Only accept the IPA's own checksum file, never another asset's (e.g. the APK's).
+            let sha_name = format!("{}.sha256", ipa.name);
+            let sha_asset = release
                 .assets
                 .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".sha256"))
-        })
-        .map(|a| a.browser_download_url.clone());
-
-    let sha256 = match sha_asset_url {
-        Some(url) => match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                resp.text().await.ok().and_then(|t| parse_sha256_text(&t))
-            }
-            _ => None,
-        },
-        None => None,
+                .find(|a| a.name == sha_name)
+                .with_context(|| format!("No SHA-256 published for {}", ipa.name))?;
+            let text = client
+                .get(&sha_asset.browser_download_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            parse_sha256_text(&text).with_context(|| format!("Invalid checksum in {sha_name}"))?
+        }
     };
 
-    let latest = release_to_alt_version(release, sha256)?;
+    let latest = release_to_alt_version(release, Some(sha256))?;
     let app = AltApp {
         name: "FlowDownload".to_string(),
         bundle_identifier: "com.flowdownload.app".to_string(),
@@ -294,6 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn reads_github_asset_digest() {
+        let hex = "9e1d1daefd45973c424f6f29205c820b1b17490ee7f802cfddeaf556c687cef1";
+        let json = format!(
+            r#"{{"name":"FlowDownload-v2.0.0.ipa","size":1,"browser_download_url":"https://example.com/ipa","digest":"sha256:{hex}"}}"#
+        );
+        let asset: GitHubAsset = serde_json::from_str(&json).unwrap();
+        assert_eq!(asset.digest.as_deref().and_then(parse_github_digest).as_deref(), Some(hex));
+
+        assert_eq!(parse_github_digest("sha512:abcd"), None);
+        assert_eq!(parse_github_digest("sha256:abcd"), None);
+
+        let no_digest = r#"{"name":"a.ipa","size":1,"browser_download_url":"https://example.com/a"}"#;
+        let asset: GitHubAsset = serde_json::from_str(no_digest).unwrap();
+        assert!(asset.digest.is_none());
+    }
+
+    #[test]
     fn compares_semver_versions() {
         assert!(parse_semver_key("v2.0.0") > parse_semver_key("1.0.0"));
         assert!(parse_semver_key("v3.1.0") > parse_semver_key("2.9.9"));
@@ -310,11 +333,13 @@ mod tests {
                     name: "FlowDownload-v3.0.0.ipa.sha256".to_string(),
                     size: 90,
                     browser_download_url: "https://example.com/sha".to_string(),
+                    digest: None,
                 },
                 GitHubAsset {
                     name: "FlowDownload-v3.0.0.ipa".to_string(),
                     size: 12_727_282,
                     browser_download_url: "https://example.com/FlowDownload-v3.0.0.ipa".to_string(),
+                    digest: None,
                 },
             ],
         };
