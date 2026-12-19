@@ -22,5 +22,8 @@ tokio = { version = "1.40", features = ["full"] }
 zip = "2.2"
 
 # Optional sideloading backend crates (Windows + macOS)
-isideload = { version = "0.5.2", default-features = false, features = ["install", "fs-storage", "tokio-mt"], optional = true }
-idevice = { version = "=0.1.61", features = ["usbmuxd"], optional = true }
+# isideload 0.6+ ships up-to-date hardcoded Apple client info (0.5.x pulled stale
+# info from the anisette server, which Apple's GSA can reject).
+isideload = { version = "0.6.4", default-features = false, features = ["install", "fs-storage", "tokio-mt"], optional = true }
+# Must match the idevice version isideload depends on, so the device provider types line up.
+idevice = { version = "=0.1.68", features = ["usbmuxd"], optional = true }
