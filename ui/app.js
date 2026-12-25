@@ -1,306 +1,288 @@
+"use strict";
+const $ = id => document.getElementById(id);
 const invoke = window.__TAURI__?.core?.invoke;
 const listen = window.__TAURI__?.event?.listen;
-
-const TRADEOFFS = {
-  full: "Uses all 3 App IDs (FlowDownload + Safari + Share extensions). Cannot coexist with other sideloaded apps on a free Apple ID.",
-  "share-only": "Uses 2 App IDs. Keeps Share Sheet handoff from Safari/Files; drops the Safari toolbar popup.",
-  core: "Uses 1 App ID. Keeps Boost, libtorrent, built-in AdGuard browser, USB export, and SHA-256. Drops Safari & Share extensions."
+const issues = {
+  ACCOUNT_LOCKED: ["Apple Account locked", "Reset your password at iforgot.apple.com before trying again. Your downloaded IPA can be reused.", "-20209"],
+  APPLE_ENVIRONMENT: ["Apple rejected this session", "Check the date and time on your computer and phone. Verify your account at account.apple.com before trying again.", "-29004"],
+  CREDENTIALS: ["Check your Apple Account", "Verify your email and password at account.apple.com before another attempt."],
+  BAD_CODE: ["Verification code rejected", "Use a new six-digit code from your trusted Apple device."],
+  CODE_CANCELLED: ["Verification stopped", "The code request was cancelled or expired. Sign in again when ready."],
+  CERT_CANCELLED: ["Certificate change cancelled", "No certificate was revoked by this request. Review your development certificates before trying again."],
+  SERVICE_UNAVAILABLE: ["Service temporarily unavailable", "Wait a few minutes, then try again. A password change is unnecessary for a service outage."],
+  RATE_LIMIT: ["Too many requests", "Wait before trying again. No automatic sign-in retries will be made."],
+  ANISETTE: ["Sign-in service unavailable", "Check your connection and try again later. The installer could not prepare the Apple sign-in session."],
+  NETWORK: ["Connection interrupted", "Check your internet connection before trying again."],
+  SIGN_IN: ["Apple sign-in failed", "Check your account at account.apple.com and look for any alerts before trying again."],
+  DEVELOPER: ["Developer session unavailable", "Sign in at developer.apple.com and check for pending agreements or account notices."],
+  APP_LIMIT: ["App ID limit reached", "Choose a profile with fewer extensions if you have room, or wait for an App ID to become available."],
+  CERT_LIMIT: ["Certificate limit reached", "Review existing development certificates in your Apple developer account before trying again."],
+  NO_DEVICE: ["Device disconnected", "Reconnect your phone, unlock it and tap Trust if prompted."],
+  MULTIPLE_USB: ["Multiple devices connected", "Leave only the device you want to install on connected."],
+  TRUST: ["Trust this computer", "Unlock the phone, reconnect the cable and accept the Trust prompt."],
+  USB_SERVICE: ["USB service unavailable", "Reconnect the cable. On Windows, confirm that Apple Devices can see your phone."],
+  USB_TIMEOUT: ["USB scan timed out", "Unlock the phone and check the Trust prompt. Reconnect the cable if the problem continues."],
+  DEVELOPER_MODE: ["Developer Mode required", "On your iPhone, open Settings → Privacy & Security → Developer Mode."],
+  RELEASE: ["Release check failed", "Check your connection and refresh the release at the top of this window."],
+  DOWNLOAD: ["Download interrupted", "Check your connection and try again. Verified downloads are reused."],
+  CHECKSUM: ["IPA verification failed", "Installation stopped because the package could not be verified. Refresh the release before retrying."],
+  BUNDLE: ["Could not prepare the IPA", "Check available disk space and refresh the release."],
+  STORAGE: ["Storage unavailable", "Check free space on your phone and computer and make sure the installer can write to its cache."],
+  TRANSFER: ["Installation interrupted", "Unlock your phone, check available storage and reconnect the USB cable."],
+  SIGN: ["Could not sign the app", "Check your developer account, available App IDs and signing certificates."],
+  BUSY: ["Installation in progress", "Wait for the current installation to finish."],
+  UNKNOWN: ["Installation stopped", "Check the current step and the installation log before trying again."]
 };
+const stages = [...document.querySelectorAll("#progress li")];
+const profiles = [...document.querySelectorAll("#profiles input")];
+const profile = () => profiles.find(input => input.checked).value;
+let busy = false, scanning = false, connected = false, releaseReady = false, eventsReady = false;
+let refreshing = false, selectedManually = false, saved = null, release = null, prompt = null;
+let step = -1, failed = false, complete = false;
 
-const PROFILE_IDS = { full: 3, "share-only": 2, core: 1 };
-
-let selectedProfile = "full";
-
-function selectProfile(profile) {
-  selectedProfile = profile;
-  const count = PROFILE_IDS[profile] || 3;
-  document.querySelectorAll(".profile-row").forEach((btn) => {
-    const selected = btn.dataset.profile === profile;
-    btn.classList.toggle("is-selected", selected);
-    btn.setAttribute("aria-checked", String(selected));
-    btn.setAttribute("tabindex", selected ? "0" : "-1");
-  });
-  document.getElementById("budgetCount").textContent = `${count} / 3 IDs`;
-  [1, 2, 3].forEach((idx) => {
-    document.getElementById(`slot${idx}`).classList.toggle("is-filled", idx <= count);
-  });
-  document.getElementById("tradeoffBox").textContent = TRADEOFFS[profile];
+function log(message) {
+  const lines = $("log");
+  if (lines.textContent === "Ready.") lines.textContent = "";
+  lines.textContent += (lines.textContent ? "\n" : "") + message;
+  lines.scrollTop = lines.scrollHeight;
 }
-
-const profileRows = Array.from(document.querySelectorAll(".profile-row"));
-profileRows.forEach((btn) => {
-  btn.addEventListener("click", () => selectProfile(btn.dataset.profile));
-});
-const profileGrid = document.getElementById("profileGrid");
-if (profileGrid && profileRows.length) {
-  profileGrid.addEventListener("keydown", (event) => {
-    const idx = profileRows.indexOf(document.activeElement);
-    if (idx === -1) return;
-    let nextIdx = null;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      nextIdx = (idx + 1) % profileRows.length;
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      nextIdx = (idx - 1 + profileRows.length) % profileRows.length;
-    } else if (event.key === "Home") {
-      nextIdx = 0;
-    } else if (event.key === "End") {
-      nextIdx = profileRows.length - 1;
-    }
-    if (nextIdx === null) return;
-    event.preventDefault();
-    profileRows[nextIdx].focus();
-    selectProfile(profileRows[nextIdx].dataset.profile);
+function render() {
+  $("install").disabled = busy || !connected || !releaseReady || !eventsReady;
+  $("refreshUSB").disabled = busy || scanning;
+  $("release").disabled = busy || refreshing;
+  $("profiles").disabled = $("appleId").disabled = $("password").disabled = $("reveal").disabled = busy;
+  const count = {full:3,"share-only":2,core:1}[profile()];
+  $("budget").textContent = count + (count === 1 ? " App ID" : " App IDs");
+  const same = saved && saved.version === release?.version && saved.profile === profile() && saved.appleId === $("appleId").value.trim();
+  $("action").textContent = busy ? "Installing…" : same ? "Renew signature" : "Install FlowDownload";
+  if (!busy && !failed && !complete) {
+    $("status").textContent = !invoke ? "Preview only" : !eventsReady ? "Preparing installer…" :
+      !connected ? "Waiting for one trusted USB device" :
+      !releaseReady ? (refreshing ? "Checking release…" : "Refresh the release to continue") :
+      "Ready to install. Keep your phone connected.";
+  }
+  stages.forEach((item,index) => {
+    item.className = complete || index < step ? "done" : index === step ? (failed ? "failed" : "current") : "";
+    if (index === step && !complete) item.setAttribute("aria-current","step");
+    else item.removeAttribute("aria-current");
   });
 }
-selectProfile("full");
+function stage(n, message) {
+  if (!busy || n < step) return;
+  if (step !== n) log(stages[n].textContent);
+  step = n;
+  $("status").textContent = message;
+  render();
+}
+function notice(key) {
+  const success = key === "SUCCESS";
+  const [title, message, code] = success ?
+    ["FlowDownload installed", "Open FlowDownload on your phone. If prompted, enable Developer Mode and trust your developer profile in Settings."] : issues[key];
+  $("title").textContent = title;
+  $("detail").textContent = message;
+  $("code").textContent = code || "";
+  $("recover").hidden = key !== "ACCOUNT_LOCKED";
+  $("useCore").hidden = key !== "APP_LIMIT" || profile() === "core";
+  $("notice").classList.toggle("success",success);
+  $("notice").hidden = false;
+  $("notice").focus({preventScroll:true});
+  $("notice").scrollIntoView({block:"nearest"});
+  log(success ? title : title + " [" + key + "]");
+}
+$("recover").onclick = async () => {
+  try { await invoke("open_recovery"); }
+  catch { $("detail").textContent = "Open https://iforgot.apple.com/ in your browser to reset your password."; }
+};
+$("useCore").onclick = () => {
+  profiles[2].checked = true;
+  profiles[2].dispatchEvent(new Event("change",{bubbles:true}));
+  $("password").focus();
+};
+$("profiles").onchange = () => {
+  selectedManually = true;
+  $("useCore").hidden = profile() === "core" || $("title").textContent !== issues.APP_LIMIT[0];
+  render();
+};
+$("appleId").oninput = render;
+function reveal(show) {
+  $("password").type = show ? "text" : "password";
+  $("reveal").textContent = show ? "Hide" : "Show";
+  $("reveal").setAttribute("aria-pressed",String(show));
+}
+$("reveal").onclick = () => reveal($("password").type === "password");
 
 async function refreshRelease() {
-  const badge = document.getElementById("releaseBadge");
-  if (!invoke) {
-    badge.textContent = "Preview mode";
+  if (!invoke || busy || refreshing) return;
+  refreshing = true;
+  releaseReady = false;
+  $("version").textContent = "Checking release…";
+  $("release").classList.remove("online");
+  render();
+  try {
+    release = await invoke("get_latest_release");
+    $("version").textContent = "v" + release.version + " · " + (release.size/1e6).toFixed(1) + " MB";
+    $("release").classList.add("online");
+    releaseReady = true;
+  } catch {
+    $("version").textContent = "Release unavailable · Retry";
+  } finally { refreshing = false; render(); }
+}
+async function scan() {
+  if (!invoke || busy || scanning) return;
+  scanning = true;
+  render();
+  let title, note;
+  try {
+    const devices = await invoke("list_usb_devices");
+    connected = devices.length === 1;
+    [title,note] = connected ? [devices[0].name,"Connected via USB"] :
+      devices.length ? issues.MULTIPLE_USB : ["No device detected","Connect with a USB cable, unlock the device and tap Trust."];
+  } catch (err) {
+    connected = false;
+    [title,note] = err === "USB_TIMEOUT" ? issues.USB_TIMEOUT : issues.USB_SERVICE;
+  } finally {
+    scanning = false;
+    if (!busy) {
+      if ($("deviceTitle").textContent !== title) $("deviceTitle").textContent = title;
+      if ($("deviceNote").textContent !== note) $("deviceNote").textContent = note;
+      $("device").classList.toggle("online",connected);
+      render();
+    }
+  }
+}
+$("refreshUSB").onclick = scan;
+$("release").onclick = refreshRelease;
+async function historyState() {
+  try {
+    saved = await invoke("get_install_state");
+    if (!saved) return;
+    if (!busy && !selectedManually && !$("appleId").value) {
+      $("appleId").value = saved.appleId;
+      for (const item of profiles) if (item.value === saved.profile) item.checked = true;
+    }
+    const date = new Date(saved.expiresAt * 1000);
+    const remaining = Math.ceil((date.getTime()-Date.now()) / 86400000);
+    $("expiry").textContent = remaining > 0 ? "Estimated expiry · " + date.toLocaleDateString() : "Signature may have expired";
+    $("expiryNote").textContent = "Last install on this computer · v" + saved.version + " (" + saved.profile + "). Renew using the same account and profile.";
+    render();
+  } catch { log("Installation history unavailable."); }
+}
+$("toggle").onclick = () => {
+  $("log").hidden = !$("log").hidden;
+  $("toggle").setAttribute("aria-expanded", String(!$("log").hidden));
+};
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("log").textContent); $("copy").textContent = "Copied"; }
+  catch {
+    if ($("log").hidden) $("toggle").click();
+    getSelection().selectAllChildren($("log"));
+    $("copy").textContent = "Use Ctrl+C or ⌘C";
+  }
+  setTimeout(() => $("copy").textContent = "Copy log",2000);
+};
+
+function closeDialog() {
+  prompt = null;
+  $("otp").value = "";
+  $("promptBox").close();
+}
+function ask(data) {
+  if (!busy) return;
+  prompt = data;
+  const cert = Boolean(data.certificate);
+  $("promptTitle").textContent = cert ? "Replace a certificate?" : "Verify your Apple Account";
+  $("promptHelp").textContent = cert ?
+    "You have reached the certificate limit. Revoking the " + data.certificate + " may stop other apps signed with it from opening." :
+    "Enter the six-digit code from your trusted Apple device. This request expires in three minutes.";
+  $("otp").hidden = $("otp").disabled = cert;
+  $("otp").value = "";
+  $("confirmPrompt").textContent = cert ? "Revoke certificate" : "Verify";
+  $("confirmPrompt").disabled = !cert;
+  $("promptBox").showModal();
+  $(cert ? "cancelPrompt" : "otp").focus();
+}
+$("otp").oninput = () => {
+  $("otp").value = $("otp").value.replace(/\D/g,"").slice(0,6);
+  $("confirmPrompt").disabled = $("otp").value.length !== 6;
+};
+async function reply(accept) {
+  if (!prompt) return;
+  const {id, certificate} = prompt;
+  const value = !accept ? "" : certificate ? "REVOKE" : $("otp").value;
+  if (accept && !certificate && !/^\d{6}$/.test(value)) return;
+  closeDialog();
+  try { await invoke("answer_prompt",{id,value}); }
+  catch { if (busy) $("status").textContent = "The request expired. Waiting for Apple sign-in to close."; }
+}
+$("promptForm").onsubmit = e => { e.preventDefault(); reply(true); };
+$("cancelPrompt").onclick = () => reply(false);
+$("promptBox").oncancel = e => { e.preventDefault(); reply(false); };
+
+$("installForm").onsubmit = async e => {
+  e.preventDefault();
+  if ($("install").disabled || busy) return;
+  const args = {appleId:$("appleId").value.trim(),password:$("password").value,profile:profile()};
+  $("password").value = "";
+  reveal(false);
+  busy = true;
+  failed = complete = false;
+  step = -1;
+  $("notice").hidden = true;
+  $("log").textContent = "Installer 0.2.3 · " + args.profile;
+  stage(0,"Checking the latest release…");
+  try {
+    await invoke("start_install",args);
+    complete = true;
+    $("status").textContent = "Installation complete";
+    notice("SUCCESS");
+    historyState();
+  } catch (err) {
+    failed = true;
+    const key = typeof err === "string" && Object.hasOwn(issues,err) ? err : "UNKNOWN";
+    $("status").textContent = ["Download stopped","Sign-in stopped","Signing stopped","Installation stopped"][step];
+    notice(key);
+  } finally {
+    args.password = "";
+    busy = false;
+    closeDialog();
+    render();
+    scan();
+  }
+};
+async function init() {
+  if (!listen || !invoke) {
+    $("version").textContent = "Preview";
+    $("deviceTitle").textContent = "USB unavailable in preview";
+    render();
     return;
   }
   try {
-    const info = await invoke("get_latest_release");
-    badge.textContent = `v${info.version} · ${(info.size / 1_000_000).toFixed(1)} MB`;
-  } catch (err) {
-    badge.textContent = "Offline";
+    await Promise.all([
+      listen("sideload-progress", ({payload}) => {
+        const pct = payload.percent;
+        stage(pct < 30 ? 0 : pct < 85 ? 2 : 3, payload.stage);
+      }),
+      listen("sideload-log", ({payload}) => {
+        if (!busy) return;
+        if (payload === "IPA ready") log("IPA checksum verified");
+        if (payload === "Device connected") log(payload);
+        if (payload === "Connecting to usbmuxd...") stage(1,"Connecting to your device…");
+        if (payload === "Preparing Apple sign-in") stage(1,payload);
+        if (payload === "Signing in to Apple ID...") stage(1,"Signing in to Apple…");
+        if (payload === "Creating Apple Developer session...") stage(2,"Checking developer account…");
+        if (payload === "Preparing signing certificate") stage(2,payload);
+      }),
+      listen("prompt-expired", ({payload}) => { if (prompt?.id === payload) closeDialog(); }),
+      listen("install-prompt", ({payload}) => ask(payload))
+    ]);
+    eventsReady = true;
+  } catch {
+    $("status").textContent = "Restart the installer to reconnect to the signing service.";
+    return;
   }
+  historyState();
+  refreshRelease();
+  scan();
+  setInterval(scan,4000);
 }
-
-async function refreshDevices() {
-  const dot = document.getElementById("deviceDot");
-  const title = document.getElementById("deviceTitle");
-  const sub = document.getElementById("deviceSub");
-  if (!invoke) return;
-
-  try {
-    const devices = await invoke("list_usb_devices");
-    if (devices.length > 0) {
-      dot.classList.add("online");
-      title.textContent = `${devices[0].name} connected`;
-      sub.textContent = `UDID: ${devices[0].udid}`;
-    } else {
-      dot.classList.remove("online");
-      title.textContent = "No iPhone detected";
-      sub.textContent = "Connect your iPhone via USB and tap Trust This Computer";
-    }
-  } catch (err) {
-    dot.classList.remove("online");
-    title.textContent = "USB service unavailable";
-    sub.textContent = String(err);
-  }
-}
-
-document.getElementById("refreshDevicesBtn").addEventListener("click", refreshDevices);
-
-function appendLog(line) {
-  const body = document.getElementById("logsBody");
-  if (!body) return;
-  if (body.textContent === "Ready.") body.textContent = "";
-  body.textContent += (body.textContent ? "\n" : "") + line;
-  body.scrollTop = body.scrollHeight;
-}
-
-const logsToggle = document.getElementById("logsToggle");
-const logsBodyEl = document.getElementById("logsBody");
-function setLogsOpen(open) {
-  if (!logsToggle || !logsBodyEl) return;
-  logsBodyEl.hidden = !open;
-  logsToggle.setAttribute("aria-expanded", String(open));
-}
-if (logsToggle) {
-  logsToggle.addEventListener("click", () => {
-    setLogsOpen(logsBodyEl?.hidden ?? true);
-  });
-}
-
-document.getElementById("copyLogsBtn").addEventListener("click", async (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  const body = document.getElementById("logsBody");
-  if (!body) return;
-  try {
-    await navigator.clipboard.writeText(body.textContent);
-    e.target.textContent = "Copied";
-    setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
-  } catch {}
-});
-
-function renderAppIdLimitError(errorBox, rawMessage) {
-  errorBox.textContent = "";
-  const heading = document.createElement("strong");
-  heading.textContent = "3-App-ID Limit Reached: ";
-  const detail = document.createTextNode(`${rawMessage.replace("APP_ID_LIMIT:", "")} `);
-  const br = document.createElement("br");
-  const hintPrefix = document.createTextNode("Switch to ");
-  const shareStrong = document.createElement("strong");
-  shareStrong.textContent = "Share Only (2 IDs)";
-  const orText = document.createTextNode(" or ");
-  const coreStrong = document.createElement("strong");
-  coreStrong.textContent = "Core (1 ID)";
-  const hintSuffix = document.createTextNode(" above and retry.");
-  errorBox.append(heading, detail, br, hintPrefix, shareStrong, orText, coreStrong, hintSuffix);
-}
-
-function setProgress(label, pct) {
-  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-  document.getElementById("progressLabel").textContent = label;
-  document.getElementById("progressPct").textContent = `${clamped}%`;
-  document.getElementById("progressFill").style.width = `${clamped}%`;
-  const track = document.getElementById("progressTrack");
-  if (track) track.setAttribute("aria-valuenow", String(clamped));
-}
-
-document.getElementById("installForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!invoke) return;
-
-  const appleId = document.getElementById("appleIdInput").value.trim();
-  const password = document.getElementById("passwordInput").value;
-  const installBtn = document.getElementById("installBtn");
-  const progressWrap = document.getElementById("progressWrap");
-  const errorBox = document.getElementById("errorBox");
-  const successBox = document.getElementById("successBox");
-  const logsBody = document.getElementById("logsBody");
-
-  errorBox.hidden = true;
-  successBox.hidden = true;
-  progressWrap.hidden = false;
-  if (logsBody) logsBody.textContent = "";
-  setLogsOpen(true);
-  setProgress("Starting...", 0);
-  installBtn.disabled = true;
-
-  try {
-    await invoke("start_install", {
-      appleId,
-      password,
-      profile: selectedProfile
-    });
-    setProgress("Complete", 100);
-    successBox.hidden = false;
-    refreshInstallState();
-  } catch (err) {
-    const msg = String(err);
-    appendLog(`ERROR: ${msg}`);
-    if (msg.startsWith("APP_ID_LIMIT:")) {
-      renderAppIdLimitError(errorBox, msg);
-    } else {
-      errorBox.textContent = msg;
-    }
-    errorBox.hidden = false;
-  } finally {
-    installBtn.disabled = false;
-  }
-});
-
-let lastFocusedBeforeTwoFa = null;
-
-if (listen) {
-  listen("sideload-progress", (event) => {
-    setProgress(event.payload.stage || "Installing...", event.payload.percent || 0);
-  });
-
-  listen("sideload-log", (event) => {
-    appendLog(String(event.payload || ""));
-  });
-
-  listen("two-factor-required", () => {
-    appendLog("Waiting for 6-digit 2FA code...");
-    lastFocusedBeforeTwoFa = document.activeElement;
-    const modal = document.getElementById("twoFaModal");
-    const input = document.getElementById("twoFaInput");
-    input.value = "";
-    modal.hidden = false;
-    input.focus();
-  });
-}
-
-async function closeTwoFaModal(code) {
-  const modal = document.getElementById("twoFaModal");
-  if (modal.hidden) return;
-  modal.hidden = true;
-  if (lastFocusedBeforeTwoFa && typeof lastFocusedBeforeTwoFa.focus === "function") {
-    lastFocusedBeforeTwoFa.focus();
-  }
-  lastFocusedBeforeTwoFa = null;
-  if (invoke) await invoke("submit_two_factor_code", { code });
-}
-
-document.getElementById("twoFaSubmit").addEventListener("click", () => {
-  const code = document.getElementById("twoFaInput").value.trim();
-  closeTwoFaModal(code);
-});
-
-document.getElementById("twoFaCancel").addEventListener("click", () => {
-  closeTwoFaModal("");
-});
-
-document.getElementById("twoFaInput").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") {
-    event.preventDefault();
-    const code = event.currentTarget.value.trim();
-    closeTwoFaModal(code);
-  }
-});
-
-document.addEventListener("keydown", (event) => {
-  const modal = document.getElementById("twoFaModal");
-  if (event.key === "Escape" && modal && !modal.hidden) {
-    event.preventDefault();
-    closeTwoFaModal("");
-  }
-});
-
-async function refreshInstallState() {
-  const badge = document.getElementById("expiryBadge");
-  const fill = document.getElementById("expiryFill");
-  const note = document.getElementById("expiryNote");
-  const btn = document.getElementById("installBtn");
-  const appleInput = document.getElementById("appleIdInput");
-  if (!invoke) return;
-
-  try {
-    const state = await invoke("get_install_state");
-    if (!state) {
-      badge.textContent = "Not installed";
-      fill.style.width = "0%";
-      return;
-    }
-
-    if (state.appleId && !appleInput.value) {
-      appleInput.value = state.appleId;
-    }
-    if (state.profile && PROFILE_IDS[state.profile]) {
-      selectProfile(state.profile);
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const totalSec = 7 * 86400;
-    const remSec = state.expiresAt - nowSec;
-    const pct = Math.max(0, Math.min(100, (remSec / totalSec) * 100));
-
-    fill.classList.remove("is-warning", "is-expired");
-    if (remSec <= 0) {
-      badge.textContent = "Expired · Refresh needed";
-      fill.style.width = "100%";
-      fill.classList.add("is-expired");
-    } else {
-      const days = Math.floor(remSec / 86400);
-      const hours = Math.floor((remSec % 86400) / 3600);
-      badge.textContent = `${days}d ${hours}h left`;
-      fill.style.width = `${pct.toFixed(1)}%`;
-      if (days < 2) fill.classList.add("is-warning");
-    }
-
-    const expDate = new Date(state.expiresAt * 1000).toLocaleDateString();
-    note.textContent = `Signed with ${state.appleId} (${state.profile}) · Expires ${expDate}. Keep FlowDownload on your iPhone and refresh below to keep all app data.`;
-    btn.textContent = "Refresh 7-day signature";
-  } catch {}
-}
-
-refreshRelease();
-refreshInstallState();
-refreshDevices();
-setInterval(refreshDevices, 3000);
+init();

@@ -188,6 +188,8 @@ async fn fetch_from_alt_source(
 pub async fn fetch_latest_release(source_url: &str) -> Result<(AltApp, AltVersion)> {
     let client = reqwest::Client::builder()
         .user_agent("FlowDownload-Installer/0.1")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(25))
         .build()?;
 
     if source_url == DEFAULT_SOURCE_URL {
@@ -232,6 +234,8 @@ where
     println!("Downloading {} ({:.1} MB)...", version.download_url, version.size as f64 / 1_000_000.0);
     let client = reqwest::Client::builder()
         .user_agent("FlowDownload-Installer/0.1")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(25))
         .build()?;
 
     let mut resp = client

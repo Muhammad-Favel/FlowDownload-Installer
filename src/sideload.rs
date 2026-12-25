@@ -1,6 +1,7 @@
 use crate::profile::InstallProfile;
 use anyhow::Result;
 use serde::Serialize;
+#[cfg(feature = "sideload")]
 use std::future::Future;
 use std::path::Path;
 
@@ -40,10 +41,11 @@ pub async fn list_usb_devices() -> Result<Vec<UsbDeviceSummary>> {
     let mut conn = UsbmuxdConnection::default()
         .await
         .map_err(|e| anyhow::anyhow!("Failed to connect to usbmuxd: {e}"))?;
-    let devs = conn
+    let mut devs = conn
         .get_devices()
         .await
         .map_err(|e| anyhow::anyhow!("Failed to list USB devices: {e}"))?;
+    devs.retain(|d| matches!(d.connection_type, idevice::usbmuxd::Connection::Usb));
     let mut out = Vec::new();
     for dev in devs {
         let provider = dev.to_provider(UsbmuxdAddr::default(), "FlowDownload-Installer");
@@ -88,8 +90,16 @@ pub async fn sideload_ipa(
             io::stdin().read_line(&mut code).ok();
             code.trim().to_string()
         },
+        |label| async move {
+            print!(
+                "Revoke {label}? Apps signed with it may stop working. Type REVOKE to confirm: "
+            );
+            io::stdout().flush().ok();
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).is_ok() && line.trim() == "REVOKE"
+        },
         |pct| {
-            println!("  Progress: {:.0}%", pct);
+            println!("  Progress: {:.0}%", pct * 100.0);
         },
         |line| {
             println!("{line}");
@@ -99,19 +109,22 @@ pub async fn sideload_ipa(
 }
 
 #[cfg(feature = "sideload")]
-pub async fn sideload_ipa_with_callbacks<F2fa, Fut2fa, FProg, FLog>(
+pub async fn sideload_ipa_with_callbacks<F2fa, Fut2fa, FCert, FutCert, FProg, FLog>(
     ipa_path: &Path,
     apple_id: &str,
     password: &str,
     anisette_url: &str,
     profile: InstallProfile,
     on_two_factor: F2fa,
+    confirm_certificate: FCert,
     on_progress: FProg,
     on_log: FLog,
 ) -> Result<()>
 where
     F2fa: Fn() -> Fut2fa + Send + Sync + 'static,
     Fut2fa: Future<Output = String> + Send + 'static,
+    FCert: Fn(String) -> FutCert + Send + Sync + Clone + 'static,
+    FutCert: Future<Output = bool> + Send + 'static,
     FProg: Fn(f32) + Send + Sync + Clone + 'static,
     FLog: Fn(&str) + Send + Sync + Clone + 'static,
 {
@@ -141,19 +154,22 @@ where
     let mut conn = UsbmuxdConnection::default()
         .await
         .map_err(|e| anyhow::anyhow!("Failed to connect to usbmuxd: {e}"))?;
-    let devs = conn
+    let mut devs = conn
         .get_devices()
         .await
         .map_err(|e| anyhow::anyhow!("Failed to list USB devices: {e}"))?;
-    let device = devs
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No iOS USB device found. Plug in your iPhone and tap Trust."))?;
+    devs.retain(|d| matches!(d.connection_type, idevice::usbmuxd::Connection::Usb));
+    if devs.len() > 1 {
+        anyhow::bail!("Multiple USB devices connected");
+    }
+    let device = devs.into_iter().next().ok_or_else(|| {
+        anyhow::anyhow!("No iOS USB device found. Plug in your iPhone and tap Trust.")
+    })?;
 
-    on_log(&format!("Using USB device UDID: {}", device.udid));
+    on_log("Device connected");
     let provider = device.to_provider(UsbmuxdAddr::default(), "FlowDownload-Installer");
 
-    on_log(&format!("Initializing Anisette v3 ({anisette_url})..."));
+    on_log("Preparing Apple sign-in");
     let storage = Box::new(new_storage());
     let anisette = RemoteV3AnisetteProvider::new(anisette_url, storage, "0".to_string())
         .map_err(|e| anyhow::anyhow!("Anisette init failed: {e}"))?;
@@ -191,39 +207,32 @@ where
         InstallProfile::Core => ExtensionsBehavior::ReuseMain,
     };
 
-    let log_for_certs = on_log.clone();
+    // A certificate may be shared with another app. Never silently revoke it.
     let max_certs_cb: MaxCertsCallbackBox = Box::new(move |certs| {
-        let log = log_for_certs.clone();
+        let confirm = confirm_certificate.clone();
         Box::pin(async move {
-            log(&format!("Account has {} existing development certificate(s):", certs.len()));
-            for c in &certs {
-                log(&format!(
-                    "  - serial={} name={:?} machine={:?} platform={:?}",
-                    c.serial_number.as_deref().unwrap_or("?"),
-                    c.name,
-                    c.machine_name,
-                    c.certificate_platform
-                ));
-            }
-            // Prefer revoking an explicitly iOS-platform cert (or non-xtool cert) first.
-            let chosen = certs
+            let Some(cert) = certs
                 .iter()
-                .find(|c| {
-                    c.certificate_platform
+                .filter(|c| c.serial_number.is_some())
+                .min_by_key(|c| {
+                    !c.certificate_platform
                         .as_deref()
-                        .map(|p| p.eq_ignore_ascii_case("ios"))
-                        .unwrap_or(false)
-                        && c.serial_number.as_deref() != Some("5581C8CA9798B1E9EC0F34899D6BD0D4")
+                        .is_some_and(|p| p.eq_ignore_ascii_case("ios"))
                 })
-                .or_else(|| {
-                    certs
-                        .iter()
-                        .find(|c| c.serial_number.as_deref() != Some("5581C8CA9798B1E9EC0F34899D6BD0D4"))
-                })
-                .or_else(|| certs.first());
-
-            if let Some(serial) = chosen.and_then(|c| c.serial_number.clone()) {
-                log(&format!("Revoking certificate {serial} to make room..."));
+            else {
+                return Ok(None);
+            };
+            let serial = cert.serial_number.clone().unwrap_or_default();
+            let suffix: String = serial
+                .chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let label = format!("development certificate ending in {suffix}");
+            if !serial.is_empty() && confirm(label).await {
                 Ok(Some(vec![serial]))
             } else {
                 Ok(None)
@@ -241,7 +250,7 @@ where
         .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ext_behavior))
         .build();
 
-    on_log(&format!("Signing and installing {}...", ipa_path.display()));
+    on_log("Preparing signing certificate");
     sideloader
         .install_app(
             &provider,

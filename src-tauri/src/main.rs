@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod errors;
 use flowdownload_installer::feed::{
     download_ipa_with_progress, fetch_latest_release, AltVersion, DEFAULT_SOURCE_URL,
 };
@@ -10,13 +11,69 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{oneshot, Mutex};
 
+type ReplySlot = Arc<Mutex<Option<(u64, oneshot::Sender<String>)>>>;
 struct AppState {
-    two_factor_tx: Arc<Mutex<Option<oneshot::Sender<String>>>>,
+    reply: ReplySlot,
+    busy: Mutex<()>,
+}
+static REQUEST: AtomicU64 = AtomicU64::new(1);
+async fn ask(app: AppHandle, slot: ReplySlot, certificate: Option<String>) -> String {
+    let id = REQUEST.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    *slot.lock().await = Some((id, tx));
+    let answer = if app
+        .emit(
+            "install-prompt",
+            serde_json::json!({"id":id,"certificate":certificate}),
+        )
+        .is_ok()
+    {
+        tokio::time::timeout(std::time::Duration::from_secs(180), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
+    slot.lock().await.take();
+    if answer.is_none() {
+        let _ = app.emit("prompt-expired", id);
+    }
+    answer.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn answer_prompt(state: State<'_, AppState>, id: u64, value: String) -> Result<(), String> {
+    let mut slot = state.reply.lock().await;
+    if slot.as_ref().is_some_and(|(pending, _)| *pending == id) {
+        if let Some((_, tx)) = slot.take() {
+            return tx.send(value).map_err(|_| "PROMPT_EXPIRED".into());
+        }
+    }
+    Err("PROMPT_EXPIRED".into())
+}
+
+#[tauri::command]
+fn open_recovery() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg("https://iforgot.apple.com/")
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "BROWSER".into())
 }
 
 #[derive(Clone, Serialize)]
@@ -62,21 +119,19 @@ fn emit_log(app: &AppHandle, log_path: Option<&PathBuf>, line: &str) {
 async fn get_latest_release() -> Result<AltVersion, String> {
     let (_app, latest) = fetch_latest_release(DEFAULT_SOURCE_URL)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| errors::classify(&e.to_string(), "RELEASE").to_string())?;
     Ok(latest)
 }
 
 #[tauri::command]
 async fn list_usb_devices() -> Result<Vec<UsbDeviceSummary>, String> {
-    sideload::list_usb_devices().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn submit_two_factor_code(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    if let Some(tx) = state.two_factor_tx.lock().await.take() {
-        let _ = tx.send(code);
-    }
-    Ok(())
+    tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        sideload::list_usb_devices(),
+    )
+    .await
+    .map_err(|_| "USB_TIMEOUT".to_string())?
+    .map_err(|_| "USB_SERVICE".to_string())
 }
 
 #[tauri::command]
@@ -87,10 +142,12 @@ async fn start_install(
     password: String,
     profile: String,
 ) -> Result<(), String> {
+    let _guard = state.busy.try_lock().map_err(|_| "BUSY".to_string())?;
     let install_profile = match profile.as_str() {
         "share-only" => InstallProfile::ShareOnly,
         "core" => InstallProfile::Core,
-        _ => InstallProfile::Full,
+        "full" => InstallProfile::Full,
+        _ => return Err("PROFILE".into()),
     };
 
     let log_path = app.path().app_log_dir().ok().map(|dir| {
@@ -98,7 +155,11 @@ async fn start_install(
         dir.join("installer.log")
     });
 
-    emit_log(&app, log_path.as_ref(), &format!("Starting install (profile: {profile})"));
+    emit_log(
+        &app,
+        log_path.as_ref(),
+        &format!("Starting install (profile: {profile})"),
+    );
     let _ = app.emit(
         "sideload-progress",
         ProgressPayload {
@@ -107,22 +168,35 @@ async fn start_install(
         },
     );
 
-    let (_meta, latest) = fetch_latest_release(DEFAULT_SOURCE_URL).await.map_err(|e| {
-        let msg = format!("Release check failed: {e}");
-        emit_log(&app, log_path.as_ref(), &msg);
-        msg
-    })?;
+    let (_meta, latest) = fetch_latest_release(DEFAULT_SOURCE_URL)
+        .await
+        .map_err(|e| {
+            let msg = errors::classify(&e.to_string(), "RELEASE").to_string();
+            emit_log(&app, log_path.as_ref(), &msg);
+            msg
+        })?;
 
     emit_log(
         &app,
         log_path.as_ref(),
-        &format!("Latest release: v{} ({:.1} MB)", latest.version, latest.size as f64 / 1_000_000.0),
+        &format!(
+            "Latest release: v{} ({:.1} MB)",
+            latest.version,
+            latest.size as f64 / 1_000_000.0
+        ),
     );
 
+    if !latest
+        .sha256
+        .as_ref()
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("CHECKSUM".into());
+    }
     let cache_dir = app
         .path()
         .app_cache_dir()
-        .map_err(|e| e.to_string())?
+        .map_err(|_| "STORAGE".to_string())?
         .join("FlowDownload");
 
     let app_dl = app.clone();
@@ -148,12 +222,12 @@ async fn start_install(
     })
     .await
     .map_err(|e| {
-        let msg = format!("IPA download failed: {e}");
+        let msg = errors::classify(&e.to_string(), "DOWNLOAD").to_string();
         emit_log(&app, log_path.as_ref(), &msg);
         msg
     })?;
 
-    emit_log(&app, log_path.as_ref(), &format!("IPA ready: {}", raw_ipa.display()));
+    emit_log(&app, log_path.as_ref(), "IPA ready");
     let _ = app.emit(
         "sideload-progress",
         ProgressPayload {
@@ -168,14 +242,19 @@ async fn start_install(
         prepare_ipa_for_profile(&raw_clone, install_profile, &cache_clone)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|_| "BUNDLE".to_string())?
     .map_err(|e| {
-        let msg = format!("Bundle preparation failed: {e}");
+        let msg = errors::classify(&e.to_string(), "BUNDLE").to_string();
         emit_log(&app, log_path.as_ref(), &msg);
         msg
     })?;
 
-    let two_fa_slot = Arc::clone(&state.two_factor_tx);
+    let two_fa_slot = state.reply.clone();
+    let cert_slot = state.reply.clone();
+    let cert_app = app.clone();
+    let stopped = Arc::new(std::sync::OnceLock::<&'static str>::new());
+    let auth_stop = stopped.clone();
+    let cert_stop = stopped.clone();
     let app_for_2fa = app.clone();
     let app_for_prog = app.clone();
     let app_for_log = app.clone();
@@ -188,21 +267,42 @@ async fn start_install(
         "https://ani.iloader.app",
         install_profile,
         move || {
-            let slot = Arc::clone(&two_fa_slot);
+            let slot = two_fa_slot.clone();
             let handle = app_for_2fa.clone();
+            let stop = auth_stop.clone();
             async move {
-                let (tx, rx) = oneshot::channel();
-                *slot.lock().await = Some(tx);
-                let _ = handle.emit("two-factor-required", ());
-                rx.await.unwrap_or_default()
+                let code = ask(handle, slot, None).await;
+                if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                    let _ = stop.set("CODE_CANCELLED");
+                    return String::new();
+                }
+                code
+            }
+        },
+        move |label| {
+            let slot = cert_slot.clone();
+            let handle = cert_app.clone();
+            let stop = cert_stop.clone();
+            async move {
+                let allowed = ask(handle, slot, Some(label)).await == "REVOKE";
+                if !allowed {
+                    let _ = stop.set("CERT_CANCELLED");
+                }
+                allowed
             }
         },
         move |pct| {
-            let scaled = 30.0 + (pct * 0.7);
+            // isideload reports fractional signing milestones through 0.5.
+            let scaled = 50.0 + pct.clamp(0.0, 0.5) * 70.0;
             let _ = app_for_prog.emit(
                 "sideload-progress",
                 ProgressPayload {
-                    stage: "Signing & installing via USB...".into(),
+                    stage: if pct >= 0.5 {
+                        "Finishing installation over USB"
+                    } else {
+                        "Signing FlowDownload"
+                    }
+                    .into(),
                     percent: scaled,
                 },
             );
@@ -213,13 +313,12 @@ async fn start_install(
     )
     .await
     .map_err(|e| {
-        let msg = e.to_string();
-        emit_log(&app, log_path.as_ref(), &format!("ERROR: {msg}"));
-        if sideload::is_app_id_limit_error(&msg) {
-            format!("APP_ID_LIMIT:{msg}")
-        } else {
-            msg
-        }
+        let code = stopped
+            .get()
+            .copied()
+            .unwrap_or_else(|| errors::classify(&e.to_string(), "SIGN"));
+        emit_log(&app, log_path.as_ref(), code);
+        code.to_string()
     })?;
 
     if let Some(state_path) = install_state_path(&app) {
@@ -255,14 +354,16 @@ fn main() {
             Ok(())
         })
         .manage(AppState {
-            two_factor_tx: Arc::new(Mutex::new(None)),
+            reply: Arc::new(Mutex::new(None)),
+            busy: Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
             get_latest_release,
             get_install_state,
             list_usb_devices,
             start_install,
-            submit_two_factor_code
+            answer_prompt,
+            open_recovery
         ])
         .run(tauri::generate_context!())
         .expect("error while running FlowDownload Installer");
