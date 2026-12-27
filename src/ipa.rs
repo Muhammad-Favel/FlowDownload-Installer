@@ -70,9 +70,17 @@ pub fn prepare_ipa_for_profile(ipa_path: &Path, profile: InstallProfile, work_di
         return Ok(ipa_path.to_path_buf());
     }
 
+    if profile == InstallProfile::ThreeId {
+        let plugins = inspect_ipa(ipa_path)?.plugins;
+        let kept: Vec<_> = plugins.iter().map(String::as_str)
+            .filter(|name| !excluded.contains(name)).collect();
+        anyhow::ensure!(kept == ["FlowLive.appex", "FlowShareExtension.appex"],
+            "3ID requires FlowLive and Share. Use the official FlowDownload 3.2.0 IPA.");
+    }
     fs::create_dir_all(work_dir)?;
     let out_name = match profile {
         InstallProfile::Full => "FlowDownload-Full.ipa",
+        InstallProfile::ThreeId => "FlowDownload-3ID.ipa",
         InstallProfile::ShareOnly => "FlowDownload-ShareOnly.ipa",
         InstallProfile::Core => "FlowDownload-Core.ipa",
     };
@@ -109,4 +117,45 @@ pub fn prepare_ipa_for_profile(ipa_path: &Path, profile: InstallProfile, work_di
 
     writer.finish()?;
     Ok(out_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::ValueEnum;
+    use std::io::Write;
+
+    #[test]
+    fn profiles_keep_only_requested_extensions() -> Result<()> {
+        use InstallProfile::*;
+        assert_eq!(InstallProfile::from_str("3id", false), Ok(ThreeId));
+        let dir = std::env::temp_dir().join(format!("flow-profiles-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let input = dir.join("official.ipa");
+        let mut zip = ZipWriter::new(File::create(&input)?);
+        for name in ["FlowLive", "FlowShareExtension", "FlowSafariExtension"] {
+            zip.start_file(
+                format!("Payload/FlowDownload.app/PlugIns/{name}.appex/{name}"),
+                SimpleFileOptions::default().unix_permissions(0o755),
+            )?;
+            zip.write_all(name.as_bytes())?;
+        }
+        drop(zip.finish()?);
+        for profile in [Full, ThreeId, ShareOnly, Core] {
+            let path = prepare_ipa_for_profile(&input, profile, &dir)?;
+            let plugins = inspect_ipa(&path)?.plugins;
+            let mut expected: Vec<_> = profile.report().included_extensions.iter()
+                .map(|s| format!("{s}.appex")).collect();
+            expected.sort();
+            assert_eq!(plugins, expected);
+            assert_eq!(plugins.len() + 1, profile.report().app_ids_required);
+            assert_eq!(plugins.contains(&"FlowLive.appex".to_string()), matches!(profile, Full | ThreeId));
+            assert_eq!(plugins.contains(&"FlowSafariExtension.appex".to_string()), profile == Full);
+            if profile == ShareOnly {
+                assert!(prepare_ipa_for_profile(&path, ThreeId, &dir).is_err());
+            }
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

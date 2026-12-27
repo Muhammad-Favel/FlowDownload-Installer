@@ -51,7 +51,20 @@ function render() {
   $("refreshUSB").disabled = busy || scanning;
   $("release").disabled = busy || refreshing;
   $("profiles").disabled = $("appleId").disabled = $("password").disabled = $("reveal").disabled = busy;
-  const count = {full:3,"share-only":2,core:1}[profile()];
+  const [major, minor] = (release?.version ?? "").replace(/^v/i, "").split(".").map(Number);
+  const includesLiveActivity = major > 3 || (major === 3 && minor >= 2);
+  const threeId = profiles.find(input => input.value === "3id");
+  threeId.closest("label").hidden = !includesLiveActivity;
+  if (release && !includesLiveActivity && threeId.checked) {
+    profiles.find(input => input.value === "full").checked = true;
+  }
+  const full = profiles.find(input => input.value === "full").closest("label");
+  full.querySelector("small").textContent = includesLiveActivity
+    ? "App, Share Sheet, Safari and FlowLive"
+    : "App, Share Sheet and Safari extension";
+  const fullCount = includesLiveActivity ? 4 : 3;
+  full.querySelector("b").textContent = fullCount + " IDs";
+  const count = {full:fullCount,"3id":3,"share-only":2,core:1}[profile()];
   $("budget").textContent = count + (count === 1 ? " App ID" : " App IDs");
   const same = saved && saved.version === release?.version && saved.profile === profile() && saved.appleId === $("appleId").value.trim();
   $("action").textContent = busy ? "Installing…" : same ? "Renew signature" : "Install FlowDownload";
@@ -94,8 +107,9 @@ $("recover").onclick = async () => {
   catch { $("detail").textContent = "Open https://iforgot.apple.com/ in your browser to reset your password."; }
 };
 $("useCore").onclick = () => {
-  profiles[2].checked = true;
-  profiles[2].dispatchEvent(new Event("change",{bubbles:true}));
+  const core = profiles.find(input => input.value === "core");
+  core.checked = true;
+  core.dispatchEvent(new Event("change",{bubbles:true}));
   $("password").focus();
 };
 $("profiles").onchange = () => {
@@ -228,7 +242,7 @@ $("installForm").onsubmit = async e => {
   failed = complete = false;
   step = -1;
   $("notice").hidden = true;
-  $("log").textContent = "Installer 0.2.3 · " + args.profile;
+  $("log").textContent = "Installer 0.2.4 · " + args.profile;
   stage(0,"Checking the latest release…");
   try {
     await invoke("start_install",args);

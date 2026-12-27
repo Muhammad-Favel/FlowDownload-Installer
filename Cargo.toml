@@ -1,6 +1,6 @@
 [package]
 name = "flowdownload-installer"
-version = "0.1.0"
+version = "0.2.4"
 edition = "2021"
 description = "Cross-platform Windows & macOS CLI installer for FlowDownload iOS (.ipa) over USB"
 

@@ -1,15 +1,15 @@
 :root {
   color-scheme: light dark;
   --bg:#f1f4fa; --panel:#fff; --well:#f6f8fc; --ink:#15243c; --muted:#53647e;
-  --border:#d7dfeb; --accent:#155fca; --selected:#edf5ff; --action:#1262d3;
+  --border:#d7dfeb; --accent:#006bbe; --selected:#edf5ff; --action:#1262d3;
   --green:#087854; --danger:#ad341b; --warn:#fff5ec;
   font:14px/1.42 "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 @media(prefers-color-scheme:dark) {
   :root {
-    --bg:#0b101a; --panel:#131c29; --well:#0e1622; --ink:#f0f5ff; --muted:#a5b4cb;
-    --border:#2c394e; --accent:#82bcff; --selected:#142e50; --action:#1765d3;
-    --green:#4bddaf; --danger:#ffb08f; --warn:#302122;
+    --bg:#0e0f12; --panel:#1a1c20; --well:#20242a; --ink:#f0f5ff; --muted:#a5b4cb;
+    --border:#353b44; --accent:#57ccfa; --selected:#153344; --action:#1765d3;
+    --green:#4dd49e; --danger:#ffb08f; --warn:#302122;
   }
 }
 * {box-sizing:border-box}
@@ -20,6 +20,11 @@ main {max-width:1040px;margin:auto;padding:22px 26px}
 header,.heading,.device,.signature,button,footer,.buttons,ol,#profiles label {display:flex;align-items:center;gap:10px}
 header {margin:0 0 20px;gap:13px;flex-wrap:wrap}
 header img {border-radius:12px}
+header h1 {font-family:ui-rounded,"Segoe UI Variable Display",system-ui,sans-serif}
+.device.online {background:linear-gradient(108deg,var(--selected),color-mix(in srgb,var(--green) 9%,var(--panel)))}
+#profiles label:has(:checked) {box-shadow:inset 3px 0 var(--accent)}
+#install:enabled {background:linear-gradient(106deg,#0069bb,#00776d)}
+#install:enabled:hover {filter:brightness(1.08)}
 h1 {font-size:21px;letter-spacing:-.6px;line-height:1.2}
 h2 {font-size:17px;letter-spacing:-.25px}
 p,small,header span,#budget,b {color:var(--muted);font-size:13px}
@@ -69,7 +74,17 @@ ol {padding:0;list-style:none;gap:5px}
 li {flex:1;color:var(--muted);font-size:12px;text-align:center}
 li::before {content:"";display:block;height:5px;border-radius:6px;background:var(--border);margin-bottom:7px}
 li.done::before {background:var(--green)}
-li.current::before {background:var(--accent)}
+li.current::before {
+  background:linear-gradient(90deg,var(--accent),var(--green),var(--accent));
+  background-size:200% 100%;
+}
+@media(prefers-reduced-motion:no-preference) {
+  li.current::before {animation:flow 2s linear infinite}
+  #notice.success {animation:saved .25s ease-out}
+  #profiles label,button {transition:background-color .18s,border-color .18s}
+}
+@keyframes flow { to {background-position:200% 0} }
+@keyframes saved { from {opacity:0;transform:translateY(5px)} }
 li.failed::before {background:var(--danger)}
 li.failed {color:var(--danger)}
 #status {margin:13px 0 0;text-align:center}

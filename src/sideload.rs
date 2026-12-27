@@ -203,7 +203,7 @@ where
         .map_err(|e| anyhow::anyhow!("Developer session failed: {e}"))?;
 
     let ext_behavior = match profile {
-        InstallProfile::Full | InstallProfile::ShareOnly => ExtensionsBehavior::RegisterAll,
+        InstallProfile::Full | InstallProfile::ThreeId | InstallProfile::ShareOnly => ExtensionsBehavior::RegisterAll,
         InstallProfile::Core => ExtensionsBehavior::ReuseMain,
     };
 
@@ -283,7 +283,7 @@ pub async fn sideload_ipa(
         "[Dry Run] Prepared {} for profile {:?} ({} App ID(s)).",
         ipa_path.display(),
         profile,
-        profile.report().app_ids_required
+        1 + crate::ipa::inspect_ipa(ipa_path)?.plugins.len()
     );
     println!("Rebuild with `cargo run --features sideload` to enable USB signing & install.");
     Ok(())

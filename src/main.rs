@@ -21,7 +21,7 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_SOURCE_URL)]
         source: String,
     },
-    /// Show the 3-App-ID / 2-App-ID / 1-App-ID trade-offs for free Apple IDs
+    /// Show App ID counts and extension trade-offs for each profile
     TradeOffs,
     /// Download latest IPA, inspect App IDs, and prepare (or sideload) for a profile
     Install {
@@ -93,9 +93,12 @@ async fn main() -> Result<()> {
             );
 
             let report = profile.report();
+            let app_ids = 1 + info.plugins.iter()
+                .filter(|name| !profile.excluded_appex_dirs().contains(&name.as_str()))
+                .count();
             println!(
                 "\nSelected profile: {:?} ({} App ID(s))",
-                report.profile, report.app_ids_required
+                report.profile, app_ids
             );
             for trade_off in &report.trade_offs {
                 println!("  Note: {trade_off}");
@@ -115,7 +118,7 @@ async fn main() -> Result<()> {
                 if sideload::is_app_id_limit_error(&msg) {
                     eprintln!("\nApple ID App ID limit reached!");
                     InstallProfile::print_all_trade_offs();
-                    eprintln!("Retry with `--profile share-only` (2 IDs) or `--profile core` (1 ID).");
+                    eprintln!("Retry with `--profile 3id` (3 IDs with FlowLive), `--profile share-only` (2 IDs) or `--profile core` (1 ID).");
                 }
                 return Err(err);
             }

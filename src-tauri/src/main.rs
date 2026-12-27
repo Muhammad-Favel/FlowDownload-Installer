@@ -144,6 +144,7 @@ async fn start_install(
 ) -> Result<(), String> {
     let _guard = state.busy.try_lock().map_err(|_| "BUSY".to_string())?;
     let install_profile = match profile.as_str() {
+        "3id" => InstallProfile::ThreeId,
         "share-only" => InstallProfile::ShareOnly,
         "core" => InstallProfile::Core,
         "full" => InstallProfile::Full,

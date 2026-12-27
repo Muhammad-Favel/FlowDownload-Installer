@@ -1,4 +1,4 @@
-# FlowDownload Installer 0.2.3
+# FlowDownload Installer 0.2.4
 
 The Windows x64 portable build runs from a folder with WebView2Loader.dll beside the EXE. Leave the installed installer closed while using this copy. Both use the original application identifier, cached downloads and installation history.
 

@@ -19,7 +19,7 @@ DEFAULT_SOURCE_URL = "https://muhammad-favel.github.io/FlowDownload-Releases/sou
 
 PROFILES = {
     "full": {
-        "app_ids": 3,
+        "app_ids": 4,
         "excluded_appex": set(),
         "kept": [
             "Wi-Fi + Cellular Boost (HTTP Range + libtorrent)",
@@ -30,24 +30,30 @@ PROFILES = {
             "Safari toolbar extension & Share Sheet handoff",
         ],
         "trade_offs": [
-            "Uses all 3 App IDs on a free Apple ID (cannot coexist with other sideloaded apps)."
+            "Includes all extensions, including FlowLive."
         ],
+    },
+    "3id": {
+        "app_ids": 3,
+        "excluded_appex": {"FlowSafariExtension.appex"},
+        "kept": ["Core app, Share Sheet, FlowLive widgets and Live Activities"],
+        "trade_offs": ["Omits the Safari toolbar extension."],
     },
     "share-only": {
         "app_ids": 2,
-        "excluded_appex": {"FlowSafariExtension.appex"},
+        "excluded_appex": {"FlowSafariExtension.appex", "FlowLive.appex"},
         "kept": [
             "All core FlowDownload features (Boost, libtorrent, AdGuard browser, USB export, SHA-256)",
             "System-wide Share Sheet handoff (Safari / Files -> Share -> FlowDownload)",
         ],
         "trade_offs": [
-            "Loses the Safari toolbar popup/extension button.",
+            "Omits Safari and FlowLive.",
             "Requires 2 free App ID slots on a free Apple ID.",
         ],
     },
     "core": {
         "app_ids": 1,
-        "excluded_appex": {"FlowSafariExtension.appex", "FlowShareExtension.appex"},
+        "excluded_appex": {"FlowSafariExtension.appex", "FlowShareExtension.appex", "FlowLive.appex"},
         "kept": [
             "Wi-Fi + Cellular Boost (HTTP Range + libtorrent)",
             "Native C++ libtorrent engine (magnet & .torrent files)",
@@ -56,7 +62,7 @@ PROFILES = {
             "Automatic SHA-256 verification",
         ],
         "trade_offs": [
-            "Loses the Safari toolbar extension.",
+            "Omits Safari and FlowLive.",
             "Loses Share Sheet handoff from other apps (paste links in FlowDownload, open .torrent from Files, or use the built-in browser instead).",
         ],
     },
@@ -151,7 +157,9 @@ def prepare_ipa_for_profile(ipa_path: Path, profile_name: str, work_dir: Path) -
         return ipa_path
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    suffix = {"share-only": "ShareOnly", "core": "Core"}[profile_name]
+    if profile_name == "3id" and set(inspect_ipa(ipa_path)["plugins"]) - excluded != {"FlowLive.appex", "FlowShareExtension.appex"}:
+        raise ValueError("3ID requires FlowLive and Share. Use the official FlowDownload 3.2.0 IPA.")
+    suffix = {"3id": "3ID", "share-only": "ShareOnly", "core": "Core"}[profile_name]
     out_path = work_dir / f"FlowDownload-{suffix}.ipa"
 
     with zipfile.ZipFile(ipa_path, "r") as zin, zipfile.ZipFile(out_path, "w") as zout:
@@ -168,7 +176,7 @@ def prepare_ipa_for_profile(ipa_path: Path, profile_name: str, work_dir: Path) -
 
 def print_trade_offs() -> None:
     print("\n=== FlowDownload App ID Budget & Trade-Offs ===")
-    print("Free Apple IDs allow up to 3 active App IDs per device (10 per 7 days).\n")
+    print("Counts apply to FlowDownload 3.2.0.\n")
     for name, info in PROFILES.items():
         print(f"[{name}] - {info['app_ids']} App ID(s)")
         if info["excluded_appex"]:
@@ -280,7 +288,8 @@ def main() -> int:
         print(f"Inspected {info['app_bundle_name']} ({info['bundle_id']}): {len(info['plugins'])} extension(s) {info['plugins']}")
 
         p = PROFILES[args.profile]
-        print(f"\nSelected profile: {args.profile} ({p['app_ids']} App ID(s))")
+        count = 1 + len(set(info["plugins"]) - p["excluded_appex"])
+        print(f"\nSelected profile: {args.profile} ({count} App ID(s))")
         for t in p["trade_offs"]:
             print(f"  Note: {t}")
 

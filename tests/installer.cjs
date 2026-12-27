@@ -16,9 +16,10 @@ const assert = require("node:assert/strict");
       window.__TAURI__ = {
         event:{listen:async (key,cb) => handlers[key]=cb},
         core:{invoke:async (cmd,args) => {
-          if(cmd==="get_latest_release") return {version:"3.0.0",size:13401084};
+          if(cmd==="get_latest_release") return {version:"3.2.0",size:13717977};
           if(cmd==="list_usb_devices") return mock.devices;
           if(cmd==="start_install"){
+            mock.profile = args.profile;
             if(args.password!=="dummy-pass") throw "CREDENTIALS";
             handlers["sideload-log"]({payload:"IPA ready"});
             handlers["sideload-log"]({payload:"Signing in to Apple ID..."});
@@ -40,8 +41,12 @@ const assert = require("node:assert/strict");
       await page.fill("#password","dummy-pass");
       await page.click("#install");
     };
+    assert.equal(await page.textContent("#budget"), "4 App IDs");
+    await page.check('input[value="3id"]');
+    assert.equal(await page.textContent("#budget"), "3 App IDs");
     await submit();
     await page.waitForSelector("#recover");
+    assert.equal(await page.evaluate(()=>mock.profile), "3id");
     assert.match(await page.textContent("#title"),/locked/);
     assert.equal(await page.inputValue("#password"),"");
     assert.equal(await page.locator(".failed").innerText(),"Sign in");
